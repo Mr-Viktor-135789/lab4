@@ -1,167 +1,210 @@
-function Main(FirstParamsNum, Step4ParamsNum, LogLanguage)
-% Главный запускаемый файл (только DVB-S2).
+function Main
+    clc;
+    close all;
+    rng(8, 'twister');
 
-    clc; close all;
+    %%  ФЛАГИ УПРАВЛЕНИЯ РАСЧЁТОМ
+    flags = struct('FER',  1, 'BER',  1, 'PER',  0); 
+    flagDesc = struct( 'AWGNless',  'Проверка тракта в канале без шума', ...
+        'recalcPER', 'Пересчёт кривой PER (0 — загрузка сохранённой)', ...
+        'WithAWGN',  'Проверка тракта в канале с шумом');
 
-    function RunDVBS2(Params, ParamsNum, LogLanguage)
-        fprintf('%s DVB-S2 point %d: %s R=%s beta=%.2f pilots=%d\n', ...
-            datestr(now), ParamsNum, Params.Sig.Modulation, ...
-            Params.Sig.CodeRate, Params.Sig.Rolloff, Params.Sig.Pilots);
+%% Загрузка и поиск файлов
+if flags.PER && flagDesc.recalcPER==0
+    perFileName = 'PER_curve.mat';
 
-        % --- 1. MPEG-TS ---
-        ma = ClassModeAdaptation(Params, LogLanguage);
-        nPkt = ma.numPackets;  nUPL = ma.UPL;
-        rng(17);
-        tsBits = randi([0 1], nPkt*nUPL, 1);
-        sync = [0;1;0;0;0;1;1;1];
-        for p = 1:nPkt
-            tsBits((p-1)*nUPL + (1:8)) = sync;
-        end
-
-        % --- 2. ModeAdaptation ---
-        bb = ma.StepTx(tsBits);
-
-        % --- 3. StreamAdaptation ---
-        sa = ClassStreamAdaptation(Params, LogLanguage);
-        bbFrame = sa.StepTx(bb);
-
-        % --- 4. Encoder ---
-        enc = ClassEncoder(Params, LogLanguage);
-        fecBits = enc.StepTx(bbFrame);
-
-        % --- 4a. Трасса LDPC ---
-        if isfield(Params,'Common') && isfield(Params.Common,'Trace') && Params.Common.Trace >= 1
-            tr = TraceOfConver(Params.Common.Trace);
-            tr.ldpcColumnDivisionTrace(6, 2, 6, ...
-                [0 1 3 5; 1 0 2 4], [0 2 5], ...
-                [1 0 1 1 0 1, 0 1 0 0 1 1, 1 1 0 1 0 1]);
-        end
-
-        % --- 5. ClassSig ---
-        sig = ClassSig(Params, LogLanguage);
-        [wave, info] = sig.StepTx(fecBits);
-%%
-        waveGen = dvbs2WaveformGenerator('StreamFormat','TS', 'FECFrame','normal', ...
-            'MODCOD', info.Modcod, 'DFL', ma.DFL, 'HasPilots', logical(Params.Sig.Pilots), ...
-            'RolloffFactor', Params.Sig.Rolloff, 'SamplesPerSymbol', 2);
-        disp(waveGen)
-
-        % --- СВЕРКА С ЭТАЛОНОМ DVB-S2 ---
-        CheckConsistency(waveGen, ma, bb, bbFrame, fecBits, info);
-
-        if ~isfolder(Params.Common.SaveDirName)
-            mkdir(Params.Common.SaveDirName);
-        end
-        Res = struct();
-        Res.Sig            = Params.Sig;
-        Res.Modcod         = info.Modcod;
-        Res.NumSlots       = info.NumSlots;
-        Res.NumPilotBlocks = info.NumPilotBlocks;
-        Res.PilotPositions = info.PilotPositions;
-        Res.PLFrameLength  = info.PLFrameLength;
-        Res.Waveform       = wave;
-        Res.SampleRate     = info.SampleRate;
-
-        FullName = fullfile(Params.Common.SaveDirName, ...
-            sprintf('%s_%02d.mat', Params.Common.SaveFileName, ParamsNum));
-        save(FullName, 'Res', 'Params');
-        fprintf('   saved: %s (%d symbols, %d pilots)\n', ...
-            FullName, info.PLFrameLength, info.NumPilotBlocks);
-    end
-
-    if nargin < 1 || isempty(FirstParamsNum), FirstParamsNum = 1; end
-    if nargin < 2 || isempty(Step4ParamsNum), Step4ParamsNum = 1; end
-    if nargin < 3 || isempty(LogLanguage),    LogLanguage = 'Russian'; end
-    if ~(strcmp(LogLanguage,'Russian') || strcmp(LogLanguage,'English'))
-        error('Main:LogLanguage', 'LogLanguage must be Russian or English.');
-    end
-
-    Params = ReadSetup(LogLanguage);
-    NumParams = numel(Params);
-
-    if nargin == 1
-        kVals = FirstParamsNum;
-    else
-        kVals = FirstParamsNum : Step4ParamsNum : NumParams;
-    end
-    if min(kVals) < 1 || max(kVals) > NumParams
-        error('Main:Range', 'Invalid parameter set range.');
-    end
-
-    for k = kVals
-        Params{k} = SetParams(Params{k}, k, LogLanguage);
-        Params{k} = CalcAndCheckParams(Params{k}, LogLanguage);
-        RunDVBS2(Params{k}, k, LogLanguage);
-    end
+    % Переходим в папку проекта, чтобы ReadSetup нашла файл Setup.m.
+    projectFolder = fileparts(mfilename('fullpath'));
+    if isempty(projectFolder), projectFolder = pwd; end
+    addpath(projectFolder);
+    previousFolder = pwd;
+    folderGuard = onCleanup(@() cd(previousFolder));
+    cd(projectFolder);
 end
 
-function CheckConsistency(waveGen, ma, bb, bbFrame, fecBits, info)
-    % Проверка сходимости конвейера по фактическим значениям waveGen/info.
-    % Никаких констант DVB-S2 — только то, что реально пришло.
+    fprintf('Лабораторная работа DVB-S2 | задача 1 | команда 8\n');
+    fprintf('32APSK | LDPC 5/6 | beta = 0,20 | пилоты включены\n\n');
 
-    DFL       = waveGen.DFL;
-    MODCOD    = waveGen.MODCOD;
-    hasPilots = logical(waveGen.HasPilots);
-    fecFrame  = waveGen.FECFrame;
 
-    nPkt = ma.numPackets;
-    UPL  = ma.UPL;
+    %%  ЧАСТЬ 1: Проверка тракта в канале БЕЗ ШУМА с STO
+    if flagDesc.AWGNless
+        fprintf('--- ЧАСТЬ 1: канал без шума (проверка тракта) ---\n');
 
-    % N_LDPC берём из фактической длины fecBits (а не из константы)
-    N_LDPC = numel(fecBits);
+        % Создаём предусмотренные моделью объекты передатчика и приёмника.
+        Params.Channel.Flags = struct( ...
+            'EnableSTO',  flags.AWGNless, ...   % в Части 1 STO включён
+            'EnableCFO',  flags.AWGNless, ...
+            'EnableAWGN', flags.WithAWGN);
+        Objs.Source      = ClassSource(Params, 'Russian');
+        Objs.Encoder     = ClassEncoder(Params, 'Russian');
+        Objs.Interleaver = ClassInterleaver(Params, 'Russian');
+        Objs.Mapper      = ClassMapper(Params, 'Russian');
+        Objs.Sig         = ClassSig(Params, 'Russian', Objs.Mapper.Constellation);
+        Objs.Channel     = ClassChannel(Params, Objs, 'Russian');
+        Objs.Stat        = ClassStat('Russian');
 
-    % k (бит/символ) — из MODCOD, диапазоны ETSI
-    if     MODCOD >= 1  && MODCOD <= 18, k = 2;   % QPSK
-    elseif MODCOD >= 19 && MODCOD <= 24, k = 3;   % 8PSK
-    elseif MODCOD >= 25 && MODCOD <= 32, k = 4;   % 16APSK
-    elseif MODCOD >= 33 && MODCOD <= 38, k = 5;   % 32APSK
-    else,  error('CheckConsistency: unknown MODCOD=%d', MODCOD);
-    end
+        % ------------------------- ПЕРЕДАТЧИК -------------------------
+        Frame.TxData       = Objs.Source.Step();
+        Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
+        Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
+        Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
+        Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
 
-    % K_BCH берём из фактической длины bbFrame
-    K_BCH = numel(bbFrame);
+        % --------------------------- КАНАЛ ----------------------------
+        [Frame.RxSignal, InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, inf);
 
-    % Ожидаемые производные величины
-    XFEC     = N_LDPC / k;
-    slots    = XFEC / 90;
-    pilotBlk = double(hasPilots) * 8;
-    pilotSym = pilotBlk * 36;
-    PLFrame  = 90 + XFEC + pilotSym;
+        % ------------------------- ПРИЁМНИК ---------------------------
+        Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
+        Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, InstChannelParams);
+        Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
+        Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
 
-    % Таблица проверок: {имя, ожидается, получено}
-    R = {
-        'DFL/UPL = N_pkt',          nPkt,                 DFL/UPL;
-        'len(BB) = 80 + DFL',       80 + DFL,             numel(bb);
-        'padding = K_BCH-80-DFL',   K_BCH - 80 - DFL,     numel(bbFrame) - 80 - DFL;
-        'len(BBFRAME) = K_BCH',     K_BCH,                numel(bbFrame);
-        'BCH +160',                 K_BCH + 160,          numel(bbFrame) + 160;
-        'LDPC N_LDPC',              N_LDPC,               numel(fecBits);
-        'XFECFRAME = N_LDPC/k',     XFEC,                 XFEC;
-        'slots = XFECFRAME/90',     slots,                info.NumSlots;
-        'pilot-blocks',             pilotBlk,             info.NumPilotBlocks;
-        'PLFRAME = 90+XFEC+pilots', PLFrame,              info.PLFrameLength;
-        'rate = K_BCH/N_LDPC',      K_BCH/N_LDPC,         K_BCH/N_LDPC
-    };
+        % Считаем статистику в штатном объекте модели.
+        Objs.Stat.Step(Frame);
+        stats = struct();
+        stats.Team               = 8;
+        stats.Modulation         = '32APSK';
+        stats.MODCOD             = 26;
+        stats.LDPC               = '5/6';
+        stats.RollOff            = 0.20;
+        stats.Pilots             = true;
+        stats.TransmittedPackets = Objs.Stat.NumTrPackets;
+        stats.RecoveredPackets   = Objs.Stat.NumTrPackets - Objs.Stat.NumErPackets;
+        stats.BitErrors          = Objs.Stat.NumErBits;
+        stats.ByteErrors         = Objs.Stat.NumErBytes;
+        stats.PacketErrors       = Objs.Stat.NumErPackets;
+        stats.PER                = stats.PacketErrors / stats.TransmittedPackets;
+        stats.DemapperBitErrors  = sum(Frame.TxIntData ~= Frame.RxIntData);
+        stats.BBHeaderCRC        = Objs.Encoder.LastBBHeaderValid;
+        stats.BCHCheck           = Objs.Encoder.LastBCHValid;
+        stats.LDPCCheck          = Objs.Encoder.LastLDPCValid;
+        stats.PacketCRC          = Objs.Encoder.LastPacketCRCValid;
+        stats.PLHeaderMaxError   = Objs.Sig.LastHeaderError;
+        stats.PilotMaxError      = Objs.Sig.LastPilotError;
 
-    fprintf('\n=== DVB-S2 CONSISTENCY CHECK ===\n');
-    fprintf('MODCOD=%d  FECFrame=%s  DFL=%d  pilots=%d  k=%d\n', ...
-        MODCOD, fecFrame, DFL, hasPilots, k);
-    fprintf('%-28s %-12s %-12s %s\n', 'Check', 'Expected', 'Actual', 'Status');
-    fprintf('%s\n', repmat('-',1,64));
+        % Сохраняем результаты рядом с моделью.
+        txPackets     = Frame.TxData;
+        rxPackets     = Frame.RxData;
+        txSignal      = Frame.TxSignal;
+        rxSymbols     = Frame.RxModSymbols;
+        constellation = Objs.Mapper.Constellation;
+        save(fullfile(outFolder, 'Результаты_задача1.mat'), ...
+            'Params', 'stats', 'txPackets', 'rxPackets', 'txSignal', ...
+            'rxSymbols', 'constellation');
+        writeReport(fullfile(outFolder, 'Отчет_задача1.txt'), stats);
 
-    nOK = 0;
-    for i = 1:size(R,1)
-        ok = abs(R{i,2} - R{i,3}) < 1e-3;
-        nOK = nOK + ok;
-        if ok, status = '[ OK ]'; else, status = '[FAIL]'; end
-        fprintf('%-28s %-12g %-12g %s\n', R{i,1}, R{i,2}, R{i,3}, status);
-    end
+        
 
-    fprintf('%s\n', repmat('-',1,64));
-    fprintf('RESULT: %d/%d passed\n', nOK, size(R,1));
-    if nOK == size(R,1)
-        fprintf('Pipeline MATCHES DVB-S2 reference.\n\n');
+        % Сравнение принятых символов с идеальным созвездием.
+        Draw.plotRxSymbols(rxSymbols, constellation);
+        fprintf('РЕЗУЛЬТАТ ЗАДАЧИ 1\n');
+        fprintf('Передано пакетов MPEG-TS      : %d\n', stats.TransmittedPackets);
+        fprintf('Восстановлено пакетов MPEG-TS : %d\n', stats.RecoveredPackets);
+        fprintf('Ошибки бит / байт / пакетов   : %d / %d / %d\n', ...
+            stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
+        fprintf('PER                           : %.6g\n', stats.PER);
+        fprintf('CRC BBHEADER / BCH / LDPC / TS: %s / %s / %s / %s\n', ...
+            passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
+            passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
+        fprintf('Проверка PLHEADER: %.6g | пилотов: %.6g\n', ...
+            stats.PLHeaderMaxError, stats.PilotMaxError);
+        fprintf('Все пакеты восстановлены без ошибок.\n\n');
     else
-        fprintf('WARNING: %d mismatch(es) detected.\n\n', size(R,1)-nOK);
+        fprintf('--- ЧАСТЬ 1 пропущена (runPart1 = false) ---\n\n');
     end
+%% Часть 2: Добавление АБГШ в тракт с STO, CFO
+
+ % Передатчик (если Часть 1 не выполнялась — создаём заново)
+    Frame.TxData       = Objs.Source.Step();
+    Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
+    Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
+    Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
+    Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
+
+    % Внесение расстройки
+    [Frame.RxSignal, ImpMeta] = Objs.Impairment.Step(Frame.TxSignal);
+
+    % Приёмник
+    Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
+    Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, ImpMeta);
+    Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
+    Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
+
+
+
+%% Часть 3: Кривая FER
+
+
+%%  ЧАСТЬ 4: Кривая PER в канале с АБГШ
+if flags.PER
+    perFileFull = fullfile(outFolder, perFileName);
+    ruler = [];
+
+    if flagDesc.recalcPER
+        fprintf('--- ЧАСТЬ 2: канал AWGN, кривая PER (пересчёт) ---\n');
+
+        ParamsAWGN = Params;
+        ParamsAWGN.Channel.isTransparent = false;
+        ParamsAWGN.Channel.Type = 'AWGN';
+
+        ParamsAWGN.BER.h2dBInit       = 14.0;
+        ParamsAWGN.BER.h2dBInitStep   = 0.05;
+        ParamsAWGN.BER.h2dBMax        = 14.2;
+        ParamsAWGN.BER.MinNumErFrames = 5;
+        ParamsAWGN.BER.MaxNumTrFrames = 20000;
+
+        ruler = ClassPERRuler(ParamsAWGN, 'Russian');
+        ruler.Run(ParamsAWGN, 'Russian');
+
+        savePERResults(perFileFull, ParamsAWGN, ruler);
+        fprintf('Кривая PER сохранена: %s\n', perFileFull);
+    else
+        fprintf('--- ЧАСТЬ 2: загрузка ранее сохранённой кривой PER ---\n');
+        S = load(perFileFull);
+        ruler = S.ruler;
+        if isfield(S, 'ParamsAWGN'), ParamsAWGN = S.ParamsAWGN; end
+        fprintf('Загружено точек: %d (из %s)\n', numel(ruler.h2dBs), perFileFull);
+    end
+   %%
+Draw.plotPERvsEbN0(ruler);
+%%
+    fprintf('\nГотово. Результаты в папке %s\n', outFolder);
+end
+end
+
+%%  Вспомогательные функции отчёта
+function writeReport(fileName, stats)
+    fid = fopen(fileName, 'w', 'n', 'UTF-8');
+    if fid < 0, error('Не удалось создать текстовый отчёт.'); end
+    guard = onCleanup(@() fclose(fid));
+    fprintf(fid, 'Лабораторная работа: приём сигналов DVB-S2 в канале с АБГШ\n');
+    fprintf(fid, 'Задача 1. Команда 8.\n\n');
+    fprintf(fid, 'Модуляция: %s\n', stats.Modulation);
+    fprintf(fid, 'MODCOD: %d\n', stats.MODCOD);
+    fprintf(fid, 'Скорость LDPC: %s\n', stats.LDPC);
+    fprintf(fid, 'Коэффициент скругления спектра: %.2f\n', stats.RollOff);
+    fprintf(fid, 'Пилоты: включены\nКанал: без шума\n\n');
+    fprintf(fid, 'Передано пакетов: %d\n', stats.TransmittedPackets);
+    fprintf(fid, 'Восстановлено пакетов: %d\n', stats.RecoveredPackets);
+    fprintf(fid, 'Ошибок бит: %d\nОшибок байт: %d\nОшибок пакетов: %d\n', ...
+        stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
+    fprintf(fid, 'PER: %.12g\n\n', stats.PER);
+    fprintf(fid, 'CRC BBHEADER: %s\nBCH: %s\nLDPC: %s\nCRC-маркеры TS: %s\n', ...
+        passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
+        passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
+    fprintf(fid, 'Максимальная ошибка символов PLHEADER: %.8g\n', stats.PLHeaderMaxError);
+    fprintf(fid, 'Максимальная ошибка пилотов: %.8g\n', stats.PilotMaxError);
+    fprintf(fid, '\nИтог: все исходные пакеты MPEG-TS восстановлены без ошибок.\n');
+end
+
+function value = passFail(condition)
+    if condition, value = 'ПРОЙДЕНО'; else, value = 'ОШИБКА'; end
+end
+
+%% Сохранение результатов расчёта PER
+function savePERResults(fileName, ParamsAWGN, ruler)
+    h2dBs   = ruler.h2dBs;
+    PER     = ruler.PER;
+    savedAt = datestr(now, 'yyyy-mm-dd HH:MM:SS'); %#ok<DATST,TNOW1>
+    save(fileName, 'ParamsAWGN', 'ruler', 'h2dBs', 'PER', 'savedAt', '-v7.3');
 end

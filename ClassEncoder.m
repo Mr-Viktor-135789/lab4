@@ -67,55 +67,54 @@ classdef ClassEncoder < handle
                 OutData = InData;
                 return
             end
-
-            % В канале без шума проверяем кодовые слова и извлекаем данные.
-            [bchWord, ldpcOK] = obj.ldpcDecodeNoNoise(InData);
-            obj.LastLDPCValid = ldpcOK;
-            [bbScrambled, bchOK] = obj.bchDecodeNoNoise(bchWord);
-            obj.LastBCHValid = bchOK;
-            if ~obj.LastLDPCValid
-                error('Не пройдена проверка чётности LDPC.');
-            end
-            if ~obj.LastBCHValid
-                error('Не пройдена проверка чётности BCH.');
-            end
-
-            bbBits = bitxor(bbScrambled, obj.makeBBScrambler(53840));
-            bbBytes = obj.bitsToBytes(bbBits);
-            header = bbBytes(1:10);
-            obj.LastBBHeaderValid = obj.crc8(header(1:9)) == header(10);
-            if ~obj.LastBBHeaderValid
-                error('Не пройдена CRC-8 заголовка BBFRAME.');
-            end
-
-            upl = double(header(3)) * 256 + double(header(4));
-            dfl = double(header(5)) * 256 + double(header(6));
-            if upl ~= 1504 || header(1) ~= 240 || header(7) ~= 71 || ...
-                    header(8) ~= 0 || header(9) ~= 0 || dfl ~= obj.NumPackets * 1504
-                error('Поля BBHEADER не соответствуют параметрам команды 8.');
-            end
-
-            dataField = bbBytes(11:10 + dfl / 8);
+        
             OutData = zeros(obj.NumPackets, 188, 'uint8');
+        
+            % === НАЧАЛО: проверки для отбрасывания кадра ===
+            [bchWord, ldpcOK]    = obj.ldpcDecodeNoNoise(InData);
+            obj.LastLDPCValid    = ldpcOK;
+        
+            [bbScrambled, bchOK] = obj.bchDecodeNoNoise(bchWord);
+            obj.LastBCHValid     = bchOK;
+        
+            frameValid = ldpcOK && bchOK;
+        
+            if frameValid
+                bbBits  = bitxor(bbScrambled, obj.makeBBScrambler(53840));
+                bbBytes = obj.bitsToBytes(bbBits);
+                header  = bbBytes(1:10);
+                obj.LastBBHeaderValid = obj.crc8(header(1:9)) == header(10);
+                frameValid = obj.LastBBHeaderValid;
+            end
+            % === КОНЕЦ: проверки для отбрасывания кадра ===
+        
+            % --- Отбрасывание кадра одним return ---
+            if ~frameValid
+                return
+            end
+        
+            % Сборка пакетов из BBFRAME
+            dfl = double(header(5)) * 256 + double(header(6));
+            dataField = bbBytes(11:10 + dfl / 8);
+        
             previousPayload = uint8([]);
             obj.LastPacketCRCValid = true;
             for k = 1:obj.NumPackets
-                first = (k - 1) * 188 + 1;
-                marker = dataField(first);
+                first   = (k - 1) * 188 + 1;
+                marker  = dataField(first);
                 payload = dataField(first + 1:first + 187);
                 if k == 1
                     expectedCRC = uint8(0);
                 else
                     expectedCRC = obj.crc8(previousPayload);
                 end
-                obj.LastPacketCRCValid = obj.LastPacketCRCValid && marker == expectedCRC;
+                obj.LastPacketCRCValid = obj.LastPacketCRCValid && (marker == expectedCRC);
                 OutData(k, :) = [uint8(71), payload.'];
                 previousPayload = payload;
             end
-            if ~obj.LastPacketCRCValid
-                error('Не совпали CRC-маркеры транспортных пакетов MPEG-TS.');
-            end
-        end
+                end
+
+
         
         function [infoBits, isConverged] = ldpcDecodeMinSum(obj, llrIn, maxIter)
             % Быстрый встроенный LDPC-декодер MATLAB

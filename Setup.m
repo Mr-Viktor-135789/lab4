@@ -1,3 +1,4 @@
+%%%Setup
 % Параметры лабораторной работы: команда 8.
 % DVB-S2: 32APSK, LDPC 5/6, beta = 0.20, пилоты включены.
 
@@ -10,8 +11,6 @@ Encoder.FECFrame = 'normal';
 
 Interleaver.isTransparent = false;
 
-% Type оставлен совместимым с исходной проверкой SetParams.m.
-% Фактическое созвездие задаётся полем ModulationType.
 Mapper.isTransparent = false;
 Mapper.Type = 'PSK';
 Mapper.ModulationType = '32APSK';
@@ -27,8 +26,12 @@ Sig.Beta = 0.20;
 Sig.RRCSpan = 10;
 Sig.SamplesPerSymbol = 4;
 
-% Идеальный канал: шум и замирания отключены.
-Channel.isTransparent = true;
+% Параметры рассинхронизации (Задача 1)
+Channel.STO = 3;
+Channel.CFO = 0.01;
+Channel.AWGN = false;
+Channel.VerboseWarnings = false;
+Channel.isTransparent = false;
 
 Common.NumWorkers = 1;
 Common.SaveDirName = 'Results_Task1_Team8';

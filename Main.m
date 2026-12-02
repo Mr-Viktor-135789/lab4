@@ -3,14 +3,11 @@ function Main
     close all;
     rng(8, 'twister');
 
-    %%  ФЛАГИ УПРАВЛЕНИЯ РАСЧЁТОМ
-    runPart1  = 1;   % 1 — выполнить проверку тракта в канале без шума
-    recalcPER = 0;   % 1 — пересчитать кривую PER, 0 — загрузить сохранённую
+    %% ФЛАГИ УПРАВЛЕНИЯ РАСЧЁТОМ
+    flags   = struct('AWGNless', 1, 'WithAWGN', 1, 'recalcPER', 0);
+    flagser = struct('FER', 1, 'BER', 1, 'PER', 0);
 
-    %% Загрузка и поиск файлов
-    perFileName = 'PER_curve.mat';
-
-    % Переходим в папку проекта, чтобы ReadSetup нашла файл Setup.m.
+    %% ЗАГРУЗКА И ПОИСК ФАЙЛОВ
     projectFolder = fileparts(mfilename('fullpath'));
     if isempty(projectFolder), projectFolder = pwd; end
     addpath(projectFolder);
@@ -19,9 +16,9 @@ function Main
     cd(projectFolder);
 
     fprintf('Лабораторная работа DVB-S2 | задача 1 | команда 8\n');
-    fprintf('32APSK | LDPC 5/6 | beta = 0,20 | пилоты включены\n\n');
+    fprintf('32APSK | LDPC 5/6 | beta = 0,20 | пилоты включены\n');
+    fprintf('Исследование влияния STO и CFO на прием\n\n');
 
-    % Считываем настройки и применяем штатные функции исходной модели.
     parameterSets = ReadSetup('Russian');
     if numel(parameterSets) ~= 1
         error('Для этой лабораторной должен быть задан ровно один набор параметров в Setup.m.');
@@ -32,180 +29,242 @@ function Main
     outFolder = fullfile(projectFolder, 'Results_Task1_Team8');
     if ~exist(outFolder, 'dir'), mkdir(outFolder); end
 
-    %%  ЧАСТЬ 1: Проверка тракта в канале БЕЗ ШУМА
-    if runPart1
-        fprintf('--- ЧАСТЬ 1: канал без шума (проверка тракта) ---\n');
+    %% СПИСОК АКТИВНЫХ ЗАДАЧ
+    tasks = {};
+    if flags.AWGNless,  tasks{end+1} = 'AWGNless'; end
+    if flags.WithAWGN,  tasks{end+1} = 'WithAWGN'; end
+    if flagser.FER,     tasks{end+1} = 'FER';      end
+    if flagser.BER,     tasks{end+1} = 'BER';      end
+    if flagser.PER,     tasks{end+1} = 'PER';      end
 
-        % Создаём предусмотренные моделью объекты передатчика и приёмника.
-        Objs.Source      = ClassSource(Params, 'Russian');
-        Objs.Encoder     = ClassEncoder(Params, 'Russian');
-        Objs.Interleaver = ClassInterleaver(Params, 'Russian');
-        Objs.Mapper      = ClassMapper(Params, 'Russian');
-        Objs.Sig         = ClassSig(Params, 'Russian', Objs.Mapper.Constellation);
-        Objs.Channel     = ClassChannel(Params, Objs, 'Russian');
-        Objs.Stat        = ClassStat('Russian');
+    fprintf('Активные задачи: %s\n\n', strjoin(tasks, ', '));
 
-        % ------------------------- ПЕРЕДАТЧИК -------------------------
-        Frame.TxData       = Objs.Source.Step();
-        Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
-        Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
-        Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
-        Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
+    %% ЦИКЛ ПО ЗАДАЧАМ
+    for iTask = 1:numel(tasks)
+        switch tasks{iTask}
 
-        % --------------------------- КАНАЛ ----------------------------
-        [Frame.RxSignal, InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, inf);
+            %% ЧАСТЬ 1: канал без шума (STO/CFO)
+            case 'AWGNless'
+                fprintf('--- ЧАСТЬ 1: канал с STO и CFO (без шума AWGN) ---\n');
 
-        % ------------------------- ПРИЁМНИК ---------------------------
-        Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
-        Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, InstChannelParams);
-        Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
-        Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
+                Frame = ClassFrame('STO', 1, 'CFO', 1, 'AWGN', 0);
 
-        % Считаем статистику в штатном объекте модели.
-        Objs.Stat.Step(Frame);
-        stats = struct();
-        stats.Team               = 8;
-        stats.Modulation         = '32APSK';
-        stats.MODCOD             = 26;
-        stats.LDPC               = '5/6';
-        stats.RollOff            = 0.20;
-        stats.Pilots             = true;
-        stats.TransmittedPackets = Objs.Stat.NumTrPackets;
-        stats.RecoveredPackets   = Objs.Stat.NumTrPackets - Objs.Stat.NumErPackets;
-        stats.BitErrors          = Objs.Stat.NumErBits;
-        stats.ByteErrors         = Objs.Stat.NumErBytes;
-        stats.PacketErrors       = Objs.Stat.NumErPackets;
-        stats.PER                = stats.PacketErrors / stats.TransmittedPackets;
-        stats.DemapperBitErrors  = sum(Frame.TxIntData ~= Frame.RxIntData);
-        stats.BBHeaderCRC        = Objs.Encoder.LastBBHeaderValid;
-        stats.BCHCheck           = Objs.Encoder.LastBCHValid;
-        stats.LDPCCheck          = Objs.Encoder.LastLDPCValid;
-        stats.PacketCRC          = Objs.Encoder.LastPacketCRCValid;
-        stats.PLHeaderMaxError   = Objs.Sig.LastHeaderError;
-        stats.PilotMaxError      = Objs.Sig.LastPilotError;
+                Objs.Source      = ClassSource(Params, 'Russian');
+                Objs.Encoder     = ClassEncoder(Params, 'Russian');
+                Objs.Interleaver = ClassInterleaver(Params, 'Russian');
+                Objs.Mapper      = ClassMapper(Params, 'Russian');
+                Objs.Sig         = ClassSig(Params, 'Russian', Objs.Mapper.Constellation);
+                Objs.Channel     = ClassChannel(Params, Objs, 'Russian');
+                Objs.Stat        = ClassStat('Russian');
 
-        % Проверяем основное условие задачи: полное восстановление без шума.
-        if ~isequal(Frame.TxData, Frame.RxData) || stats.DemapperBitErrors ~= 0 || ...
-                stats.BitErrors ~= 0 || stats.ByteErrors ~= 0 || stats.PacketErrors ~= 0 || ...
-                ~stats.BBHeaderCRC || ~stats.BCHCheck || ~stats.LDPCCheck || ~stats.PacketCRC
-            error('Проверка не пройдена: переданные и восстановленные пакеты отличаются.');
+                Frame.TxData       = Objs.Source.Step();
+                Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
+                Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
+                Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
+                Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
+
+                [Frame.RxSignal, Frame.InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, inf, Frame);
+
+                Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
+                Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, Frame.InstChannelParams);
+                Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
+                Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
+
+                Objs.Stat.Step(Frame);
+                stats = struct();
+                stats.Team               = 8;
+                stats.Modulation         = '32APSK';
+                stats.MODCOD             = 26;
+                stats.LDPC               = '5/6';
+                stats.RollOff            = 0.20;
+                stats.Pilots             = true;
+                stats.STO                = Params.Channel.STO;
+                stats.CFO                = Params.Channel.CFO;
+                stats.AWGN               = Params.Channel.AWGN;
+                stats.TransmittedPackets = Objs.Stat.NumTrPackets;
+                stats.RecoveredPackets   = Objs.Stat.NumTrPackets - Objs.Stat.NumErPackets;
+                stats.BitErrors          = Objs.Stat.NumErBits;
+                stats.ByteErrors         = Objs.Stat.NumErBytes;
+                stats.PacketErrors       = Objs.Stat.NumErPackets;
+                stats.PER                = stats.PacketErrors / max(stats.TransmittedPackets, 1);
+                stats.DemapperBitErrors  = sum(Frame.TxIntData ~= Frame.RxIntData);
+                stats.BBHeaderCRC        = Objs.Encoder.LastBBHeaderValid;
+                stats.BCHCheck           = Objs.Encoder.LastBCHValid;
+                stats.LDPCCheck          = Objs.Encoder.LastLDPCValid;
+                stats.PacketCRC          = Objs.Encoder.LastPacketCRCValid;
+                stats.PLHeaderMaxError   = Objs.Sig.LastHeaderError;
+                stats.PilotMaxError      = Objs.Sig.LastPilotError;
+
+                txPackets     = Frame.TxData;
+                rxPackets     = Frame.RxData;
+                txSignal      = Frame.TxSignal;
+                rxSignal      = Frame.RxSignal;
+                rxSymbols     = Frame.RxModSymbols;
+                constellation = Objs.Mapper.Constellation;
+
+                save(fullfile(outFolder, 'Результаты_задача1_STO_CFO.mat'), ...
+                    'Params', 'stats', 'txPackets', 'rxPackets', 'txSignal', ...
+                    'rxSignal', 'rxSymbols', 'constellation');
+
+                writeReport(fullfile(outFolder, 'Отчет_задача1.txt'), stats);
+
+                Draw.plotRxSymbols(rxSymbols, constellation);
+
+                 % Вызов новых графиков для STO и CFO
+                Draw.plotSTO(txSignal, rxSignal, stats.STO);
+                Draw.plotCFO(txSignal, rxSignal, stats.CFO, Params.Sig.SamplesPerSymbol);
+
+                fprintf('РЕЗУЛЬТАТ ЗАДАЧИ 1\n');
+                fprintf('  STO = %d отсчетов\n', stats.STO);
+                fprintf('  CFO = %.4f\n', stats.CFO);
+                fprintf('Передано пакетов MPEG-TS      : %d\n', stats.TransmittedPackets);
+                fprintf('Восстановлено пакетов MPEG-TS : %d\n', stats.RecoveredPackets);
+                fprintf('Ошибки бит / байт / пакетов   : %d / %d / %d\n', ...
+                    stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
+                fprintf('PER                           : %.6g\n', stats.PER);
+                fprintf('CRC BBHEADER / BCH / LDPC / TS: %s / %s / %s / %s\n', ...
+                    passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
+                    passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
+                fprintf('Проверка PLHEADER: %.6g | пилотов: %.6g\n', ...
+                    stats.PLHeaderMaxError, stats.PilotMaxError);
+                fprintf('\n');
+
+            %% ЧАСТЬ 2: канал с шумом AWGN (STO/CFO/AWGN)
+            case 'WithAWGN'
+                fprintf('--- ЧАСТЬ 2: канал AWGN (STO/CFO/AWGN) ---\n');
+
+                Frame = ClassFrame('STO', 1, 'CFO', 1, 'AWGN', 1);
+
+                Objs.Source      = ClassSource(Params, 'Russian');
+                Objs.Encoder     = ClassEncoder(Params, 'Russian');
+                Objs.Interleaver = ClassInterleaver(Params, 'Russian');
+                Objs.Mapper      = ClassMapper(Params, 'Russian');
+                Objs.Sig         = ClassSig(Params, 'Russian', Objs.Mapper.Constellation);
+                Objs.Channel     = ClassChannel(Params, Objs, 'Russian');
+                Objs.Stat        = ClassStat('Russian');
+
+                Frame.TxData       = Objs.Source.Step();
+                Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
+                Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
+                Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
+                Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
+
+                h2dB = 14.0;
+                [Frame.RxSignal, Frame.InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, h2dB, Frame);
+
+                Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
+                Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, Frame.InstChannelParams);
+                Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
+                Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
+
+                Objs.Stat.Step(Frame);
+
+                stats2 = struct();
+                stats2.h2dB              = h2dB;
+                stats2.STO               = Params.Channel.STO;
+                stats2.CFO               = Params.Channel.CFO;
+                stats2.TransmittedPackets = Objs.Stat.NumTrPackets;
+                stats2.RecoveredPackets  = Objs.Stat.NumTrPackets - Objs.Stat.NumErPackets;
+                stats2.BitErrors         = Objs.Stat.NumErBits;
+                stats2.ByteErrors        = Objs.Stat.NumErBytes;
+                stats2.PacketErrors      = Objs.Stat.NumErPackets;
+                stats2.PER               = stats2.PacketErrors / max(stats2.TransmittedPackets, 1);
+
+                save(fullfile(outFolder, 'Результаты_задача2_AWGN.mat'), ...
+                    'Params', 'stats2');
+
+                fprintf('  h2dB = %.2f dB\n', h2dB);
+                fprintf('  STO = %d, CFO = %.4f\n', stats2.STO, stats2.CFO);
+                fprintf('Передано пакетов : %d\n', stats2.TransmittedPackets);
+                fprintf('Ошибок бит/пакетов: %d / %d\n', stats2.BitErrors, stats2.PacketErrors);
+                fprintf('PER               : %.6g\n\n', stats2.PER);
+
+            %% ЧАСТЬ 3: кривая FER
+            case 'FER'
+                fprintf('--- ЧАСТЬ 3: кривая FER ---\n');
+                % TODO: реализация кривой FER
+                fprintf('(не реализовано)\n\n');
+
+            %% ЧАСТЬ 3b: кривая BER
+            case 'BER'
+                fprintf('--- ЧАСТЬ 3b: кривая BER ---\n');
+                % TODO: реализация кривой BER
+                fprintf('(не реализовано)\n\n');
+
+            %% ЧАСТЬ 4: кривая PER в канале с АБГШ
+            case 'PER'
+                perFileFull = fullfile(outFolder, 'PER_curve.mat');
+                ruler = [];
+
+                if flags.recalcPER
+                    fprintf('--- ЧАСТЬ 4: канал AWGN, кривая PER (пересчёт) ---\n');
+
+                    ParamsAWGN = Params;
+                    ParamsAWGN.Channel.isTransparent = false;
+                    ParamsAWGN.Channel.Type = 'AWGN';
+                    ParamsAWGN.BER.h2dBInit       = 14.0;
+                    ParamsAWGN.BER.h2dBInitStep   = 0.05;
+                    ParamsAWGN.BER.h2dBMax        = 14.2;
+                    ParamsAWGN.BER.MinNumErFrames = 5;
+                    ParamsAWGN.BER.MaxNumTrFrames = 20000;
+
+                    ruler = ClassPERRuler(ParamsAWGN, 'Russian');
+                    ruler.Run(ParamsAWGN, 'Russian');
+
+                    savePERResults(perFileFull, ParamsAWGN, ruler);
+                    fprintf('Кривая PER сохранена: %s\n', perFileFull);
+                else
+                    fprintf('--- ЧАСТЬ 4: загрузка ранее сохранённой кривой PER ---\n');
+                    S = load(perFileFull);
+                    ruler = S.ruler;
+                    fprintf('Загружено точек: %d\n', numel(ruler.h2dBs));
+                end
+
+                Draw.plotPERvsEbN0(ruler);
+
+            %% Неизвестная задача
+            otherwise
+                error('Неизвестная задача: %s', tasks{iTask});
+
         end
-
-        % Сохраняем результаты рядом с моделью.
-        txPackets     = Frame.TxData;
-        rxPackets     = Frame.RxData;
-        txSignal      = Frame.TxSignal;
-        rxSymbols     = Frame.RxModSymbols;
-        constellation = Objs.Mapper.Constellation;
-        save(fullfile(outFolder, 'Результаты_задача1.mat'), ...
-            'Params', 'stats', 'txPackets', 'rxPackets', 'txSignal', ...
-            'rxSymbols', 'constellation');
-        writeReport(fullfile(outFolder, 'Отчет_задача1.txt'), stats);
-
-        
-
-        % Сравнение принятых символов с идеальным созвездием.
-        figure('Name', 'Принятые символы', 'Color', 'w');
-        count = min(5000, numel(rxSymbols));
-        plot(real(rxSymbols(1:count)), imag(rxSymbols(1:count)), '.');
-        hold on;
-        plot(real(constellation), imag(constellation), 'o', 'LineWidth', 1);
-        axis equal; grid on;
-        xlabel('Синфазная составляющая I');
-        ylabel('Квадратурная составляющая Q');
-        title('Принятые символы после согласованной фильтрации');
-        legend('Принятые символы', 'Идеальные точки 32APSK', 'Location', 'best');
-
-        fprintf('РЕЗУЛЬТАТ ЗАДАЧИ 1\n');
-        fprintf('Передано пакетов MPEG-TS      : %d\n', stats.TransmittedPackets);
-        fprintf('Восстановлено пакетов MPEG-TS : %d\n', stats.RecoveredPackets);
-        fprintf('Ошибки бит / байт / пакетов   : %d / %d / %d\n', ...
-            stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
-        fprintf('PER                           : %.6g\n', stats.PER);
-        fprintf('CRC BBHEADER / BCH / LDPC / TS: %s / %s / %s / %s\n', ...
-            passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
-            passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
-        fprintf('Проверка PLHEADER: %.6g | пилотов: %.6g\n', ...
-            stats.PLHeaderMaxError, stats.PilotMaxError);
-        fprintf('Все пакеты восстановлены без ошибок.\n\n');
-    else
-        fprintf('--- ЧАСТЬ 1 пропущена (runPart1 = false) ---\n\n');
     end
-
-    %%  ЧАСТЬ 2: Кривая PER в канале с АБГШ
-    perFileFull = fullfile(outFolder, perFileName);
-    ruler = [];
-
-    if recalcPER
-        fprintf('--- ЧАСТЬ 2: канал AWGN, кривая PER (пересчёт) ---\n');
-
-        ParamsAWGN = Params;
-        ParamsAWGN.Channel.isTransparent = false;
-        ParamsAWGN.Channel.Type = 'AWGN';
-
-        ParamsAWGN.BER.h2dBInit       = 14.0;
-        ParamsAWGN.BER.h2dBInitStep   = 0.05;
-        ParamsAWGN.BER.h2dBMax        = 14.2;
-        ParamsAWGN.BER.MinNumErFrames = 5;
-        ParamsAWGN.BER.MaxNumTrFrames = 20000;
-
-        ruler = ClassPERRuler(ParamsAWGN, 'Russian');
-        ruler.Run(ParamsAWGN, 'Russian');
-
-        savePERResults(perFileFull, ParamsAWGN, ruler);
-        fprintf('Кривая PER сохранена: %s\n', perFileFull);
-    else
-        fprintf('--- ЧАСТЬ 2: загрузка ранее сохранённой кривой PER ---\n');
-        S = load(perFileFull);
-        ruler = S.ruler;
-        if isfield(S, 'ParamsAWGN'), ParamsAWGN = S.ParamsAWGN; end
-        fprintf('Загружено точек: %d (из %s)\n', numel(ruler.h2dBs), perFileFull);
-    end
-
-    figure('Name', 'PER vs Eb/N0', 'Color', 'w');
-    semilogy(ruler.h2dBs, ruler.PER, 'bo-', 'LineWidth', 1.5, 'MarkerSize', 6);
-    grid on;
-    set(gca, 'YScale', 'log');
-    xlim([0, 15]);
-    ylim([1e-8, 1]);
-    xlabel('E_b/N_0 (dB)');
-    ylabel('PER (по пакетам MPEG-TS)');
-    title('DVB-S2 32APSK LDPC 5/6, канал AWGN');
-    hold on;
-    x56 = [14.18, 14.24, 14.27, 14.28, 14.30, 14.33];
-    y56 = [1e-01, 5e-03, 1e-03, 1e-04, 1e-05, 1.5e-06];
-    semilogy(x56, y56, 'ks-', 'LineWidth', 1.5, 'MarkerSize', 6, ...
-        'MarkerFaceColor', 'k');
-    text(x56(1), y56(1)*1.5, '5/6', 'HorizontalAlignment', 'center', ...
-        'BackgroundColor', 'yellow', 'FontWeight', 'bold');
-    hold off;
 
     fprintf('\nГотово. Результаты в папке %s\n', outFolder);
 end
 
-%%  Вспомогательные функции отчёта
+%% Вспомогательные функции отчёта
 function writeReport(fileName, stats)
     fid = fopen(fileName, 'w', 'n', 'UTF-8');
     if fid < 0, error('Не удалось создать текстовый отчёт.'); end
     guard = onCleanup(@() fclose(fid));
+
     fprintf(fid, 'Лабораторная работа: приём сигналов DVB-S2 в канале с АБГШ\n');
     fprintf(fid, 'Задача 1. Команда 8.\n\n');
     fprintf(fid, 'Модуляция: %s\n', stats.Modulation);
     fprintf(fid, 'MODCOD: %d\n', stats.MODCOD);
     fprintf(fid, 'Скорость LDPC: %s\n', stats.LDPC);
     fprintf(fid, 'Коэффициент скругления спектра: %.2f\n', stats.RollOff);
-    fprintf(fid, 'Пилоты: включены\nКанал: без шума\n\n');
+    fprintf(fid, 'Пилоты: включены\n\n');
+
+    fprintf(fid, 'STO: %d отсчетов\n', stats.STO);
+    fprintf(fid, 'CFO: %.4f\n', stats.CFO);
+    fprintf(fid, 'AWGN: %s\n\n', bool2str(stats.AWGN, 'включен', 'отключен'));
+
     fprintf(fid, 'Передано пакетов: %d\n', stats.TransmittedPackets);
     fprintf(fid, 'Восстановлено пакетов: %d\n', stats.RecoveredPackets);
     fprintf(fid, 'Ошибок бит: %d\nОшибок байт: %d\nОшибок пакетов: %d\n', ...
         stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
     fprintf(fid, 'PER: %.12g\n\n', stats.PER);
+
     fprintf(fid, 'CRC BBHEADER: %s\nBCH: %s\nLDPC: %s\nCRC-маркеры TS: %s\n', ...
         passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
         passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
     fprintf(fid, 'Максимальная ошибка символов PLHEADER: %.8g\n', stats.PLHeaderMaxError);
     fprintf(fid, 'Максимальная ошибка пилотов: %.8g\n', stats.PilotMaxError);
-    fprintf(fid, '\nИтог: все исходные пакеты MPEG-TS восстановлены без ошибок.\n');
+end
+
+function str = bool2str(val, trueStr, falseStr)
+    if val, str = trueStr; else, str = falseStr; end
 end
 
 function value = passFail(condition)

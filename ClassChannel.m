@@ -2,12 +2,17 @@ classdef ClassChannel < handle
     properties (SetAccess = private)
         isTransparent;
         LogLanguage;
+        STO;
+        CFO;
+        AWGN;
+        VerboseWarnings;
     end
     properties (SetAccess = private)
-        Ps;    % средн€€ мощность символа (Es)
-        Pb;    % мощность на модул€ционный бит
-        Pbd;   % мощность на информационный бит (с учЄтом скорости кода)
-        Rate;  % скорость LDPC (5/6)
+        Ps;
+        Pb;
+        Pbd;
+        Rate;
+        SamplesPerSymbol;
     end
     methods
         function obj = ClassChannel(Params, Objs, LogLanguage)
@@ -15,11 +20,35 @@ classdef ClassChannel < handle
             obj.isTransparent = Channel.isTransparent;
             obj.LogLanguage = LogLanguage;
 
+            if isfield(Channel, 'STO')
+                obj.STO = Channel.STO;
+            else
+                obj.STO = 0;
+            end
+
+            if isfield(Channel, 'CFO')
+                obj.CFO = Channel.CFO;
+            else
+                obj.CFO = 0;
+            end
+
+            if isfield(Channel, 'AWGN')
+                obj.AWGN = Channel.AWGN;
+            else
+                obj.AWGN = true;
+            end
+
+            if isfield(Channel, 'VerboseWarnings')
+                obj.VerboseWarnings = Channel.VerboseWarnings;
+            else
+                obj.VerboseWarnings = false;
+            end
+
             Const = Objs.Mapper.Constellation;
             obj.Ps = mean(abs(Const).^2);
             obj.Pb = obj.Ps / Objs.Mapper.log2M;
+            obj.SamplesPerSymbol = Objs.Sig.SamplesPerSymbol;
 
-            % —корость кода: из Encoder или из Setup (5/6)
             if isfield(Params, 'Encoder') && isfield(Params.Encoder, 'CodeRate')
                 r = Params.Encoder.CodeRate;
                 if ischar(r)
@@ -32,27 +61,56 @@ classdef ClassChannel < handle
                 obj.Rate = 5/6;
             end
 
-            % Ёнерги€ на информационный бит
             obj.Pbd = obj.Pb / obj.Rate;
         end
 
-        function [OutData, InstChannelParams] = Step(obj, InData, h2dB)
-        %   h2dB Ч отношение Es/N0 (дЅ) на символ.
-            if obj.isTransparent || isinf(h2dB)
+        function [OutData, InstChannelParams] = Step(obj, InData, h2dB, Frame)
+            % Frame опционален: если не передан Ч используютс€ значени€ из Params
+            if nargin < 4 || isempty(Frame)
+                enSTO  = true;
+                enCFO  = true;
+                enAWGN = obj.AWGN;
+            else
+                enSTO  = Frame.EnableSTO;
+                enCFO  = Frame.EnableCFO;
+                enAWGN = Frame.EnableAWGN;
+            end
+        
+            InstChannelParams.Variance = 0;
+            InstChannelParams.Sigma    = 0;
+        
+            if obj.isTransparent
                 OutData = InData;
-                InstChannelParams.Variance = 0;
-                InstChannelParams.Sigma = 0;
                 return
             end
-
-            % ƒисперси€ комплексного шума: N0 = Es * 10^(-h2dB/10)
-            N0 = obj.Ps * 10^(-h2dB/10);
-            Sigma = sqrt(N0 / 2);   
-            InstChannelParams.Variance = N0;   
-            InstChannelParams.Sigma = Sigma;
-
-            Noise = Sigma * (randn(size(InData)) + 1i*randn(size(InData)));
-            OutData = InData + Noise;
+        
+            % Ўј√ 1: ¬ременна€ рассинхронизаци€ (STO)
+            if enSTO && obj.STO > 0
+                x_sto = [zeros(obj.STO, 1, 'like', InData); InData];
+            else
+                x_sto = InData;
+            end
+        
+            % Ўј√ 2: „астотна€ рассинхронизаци€ (CFO)
+            if enCFO && obj.CFO ~= 0
+                n = (0:length(x_sto)-1).';
+                x_cfo = x_sto .* exp(1j * 2 * pi * obj.CFO * n / obj.SamplesPerSymbol);
+            else
+                x_cfo = x_sto;
+            end
+        
+            % Ўј√ 3: ƒобавление шума AWGN (опционально)
+            if enAWGN && ~isinf(h2dB)
+                N0 = obj.Ps * 10^(-h2dB/10);
+                Sigma = sqrt(N0 / 2);
+                InstChannelParams.Variance = N0;
+                InstChannelParams.Sigma    = Sigma;
+        
+                Noise = Sigma * (randn(size(x_cfo)) + 1j*randn(size(x_cfo)));
+                OutData = x_cfo + Noise;
+            else
+                OutData = x_cfo;
+            end
         end
     end
 end
