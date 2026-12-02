@@ -26,6 +26,11 @@ Sig.Beta = 0.20;
 Sig.RRCSpan = 10;
 Sig.SamplesPerSymbol = 4;
 
+% Параметры синхронизации (Задача 3)
+Sig.SyncEnabled = true;
+Sig.STORange = [-20, 20];         % Диапазон поиска временной задержки (в символах)
+Sig.CFOGrid = -0.05:0.001:0.05;   % Сетка частот для грубого поиска CFO
+
 % Параметры рассинхронизации (Задача 1)
 Channel.STO = 3;
 Channel.CFO = 0.01;

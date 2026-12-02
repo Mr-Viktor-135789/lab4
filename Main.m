@@ -2,6 +2,10 @@ function Main
     clc;
     close all;
     rng(8, 'twister');
+    tab_STO = []; tab_STO_est = [];
+    tab_CFO = []; tab_CFO_coarse = []; tab_CFO_est = [];
+    tab_Var = [];
+
 
     %% ФЛАГИ УПРАВЛЕНИЯ РАСЧЁТОМ
     flags   = struct('AWGNless', 1, 'WithAWGN', 1, 'recalcPER', 0);
@@ -47,88 +51,123 @@ function Main
             case 'AWGNless'
                 fprintf('--- ЧАСТЬ 1: канал с STO и CFO (без шума AWGN) ---\n');
 
-                Frame = ClassFrame('STO', 1, 'CFO', 1, 'AWGN', 0);
 
-                Objs.Source      = ClassSource(Params, 'Russian');
-                Objs.Encoder     = ClassEncoder(Params, 'Russian');
-                Objs.Interleaver = ClassInterleaver(Params, 'Russian');
-                Objs.Mapper      = ClassMapper(Params, 'Russian');
-                Objs.Sig         = ClassSig(Params, 'Russian', Objs.Mapper.Constellation);
-                Objs.Channel     = ClassChannel(Params, Objs, 'Russian');
-                Objs.Stat        = ClassStat('Russian');
+                STO_vals = [0; 3; 7; 11; 15];
+                CFO_vals = [0; -0.02; -0.01; 0.01; 0.02];
+                for k = 1:numel(STO_vals)
+                    Params.Channel.STO = STO_vals(k);
+                    Params.Channel.CFO = CFO_vals(k);
 
-                Frame.TxData       = Objs.Source.Step();
-                Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
-                Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
-                Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
-                Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
+                    Frame = ClassFrame('STO', 1, 'CFO', 1, 'AWGN', 0);
+    
+    
+                    Objs.Source      = ClassSource(Params, 'Russian');
+                    Objs.Encoder     = ClassEncoder(Params, 'Russian');
+                    Objs.Interleaver = ClassInterleaver(Params, 'Russian');
+                    Objs.Mapper      = ClassMapper(Params, 'Russian');
+                    Objs.Sig         = ClassSig(Params, 'Russian', Objs.Mapper.Constellation);
+                    Objs.Channel     = ClassChannel(Params, Objs, 'Russian');
+                    Objs.Stat        = ClassStat('Russian');
+    
+                    Frame.TxData       = Objs.Source.Step();
+                    Frame.TxEncData    = Objs.Encoder.StepTx(Frame.TxData);
+                    Frame.TxIntData    = Objs.Interleaver.StepTx(Frame.TxEncData);
+                    Frame.TxModSymbols = Objs.Mapper.StepTx(Frame.TxIntData);
+                    Frame.TxSignal     = Objs.Sig.StepTx(Frame.TxModSymbols);
+    
+                    [Frame.RxSignal, Frame.InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, inf, Frame);
+    
+                    % 1. Извлекаем символы и результаты синхронизации
+                    [Frame.RxModSymbols, Sync] = Objs.Sig.StepRx(Frame.RxSignal);
+    
+                    % 2. Подставляем оцененную по пилотам дисперсию шума для демодулятора
+                    if ~isempty(Sync)
+                        Frame.InstChannelParams.Variance = max(Sync.Variance, eps);
+                        
+                        % (Опционально) Выводим в консоль, как сработала синхронизация
+                        if strcmp(tasks{iTask}, 'AWGNless') || strcmp(tasks{iTask}, 'WithAWGN')
+                            fprintf('  [Sync] Оценка STO = %d, Оценка CFO = %.4f, Дисперсия = %.4g\n', ...
+                                Sync.STO, Sync.CFO, Sync.Variance);
+                        end
+                    end
+    
+                    % 3. Демодуляция с обновленной дисперсией
+                    Frame.RxIntData = Objs.Mapper.StepRx(Frame.RxModSymbols, Frame.InstChannelParams);
+    
+    
+    
+                    Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
+                    Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
+    
+                    Objs.Stat.Step(Frame);
+                    stats = struct();
+                    stats.Team               = 8;
+                    stats.Modulation         = '32APSK';
+                    stats.MODCOD             = 26;
+                    stats.LDPC               = '5/6';
+                    stats.RollOff            = 0.20;
+                    stats.Pilots             = true;
+                    stats.STO                = Params.Channel.STO;
+                    stats.CFO                = Params.Channel.CFO;
+                    stats.AWGN               = Params.Channel.AWGN;
+                    stats.TransmittedPackets = Objs.Stat.NumTrPackets;
+                    stats.RecoveredPackets   = Objs.Stat.NumTrPackets - Objs.Stat.NumErPackets;
+                    stats.BitErrors          = Objs.Stat.NumErBits;
+                    stats.ByteErrors         = Objs.Stat.NumErBytes;
+                    stats.PacketErrors       = Objs.Stat.NumErPackets;
+                    stats.PER                = stats.PacketErrors / max(stats.TransmittedPackets, 1);
+                    stats.DemapperBitErrors  = sum(Frame.TxIntData ~= Frame.RxIntData);
+                    stats.BBHeaderCRC        = Objs.Encoder.LastBBHeaderValid;
+                    stats.BCHCheck           = Objs.Encoder.LastBCHValid;
+                    stats.LDPCCheck          = Objs.Encoder.LastLDPCValid;
+                    stats.PacketCRC          = Objs.Encoder.LastPacketCRCValid;
+                    stats.PLHeaderMaxError   = Objs.Sig.LastHeaderError;
+                    stats.PilotMaxError      = Objs.Sig.LastPilotError;
+    
+                    txPackets     = Frame.TxData;
+                    rxPackets     = Frame.RxData;
+                    txSignal      = Frame.TxSignal;
+                    rxSignal      = Frame.RxSignal;
+                    rxSymbols     = Frame.RxModSymbols;
+                    constellation = Objs.Mapper.Constellation;
+    
+                    save(fullfile(outFolder, 'Результаты_задача1_STO_CFO.mat'), ...
+                        'Params', 'stats', 'txPackets', 'rxPackets', 'txSignal', ...
+                        'rxSignal', 'rxSymbols', 'constellation');
+    
+                    writeReport(fullfile(outFolder, 'Отчет_задача1.txt'), stats);
 
-                [Frame.RxSignal, Frame.InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, inf, Frame);
-
-                Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
-                Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, Frame.InstChannelParams);
-                Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
-                Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
-
-                Objs.Stat.Step(Frame);
-                stats = struct();
-                stats.Team               = 8;
-                stats.Modulation         = '32APSK';
-                stats.MODCOD             = 26;
-                stats.LDPC               = '5/6';
-                stats.RollOff            = 0.20;
-                stats.Pilots             = true;
-                stats.STO                = Params.Channel.STO;
-                stats.CFO                = Params.Channel.CFO;
-                stats.AWGN               = Params.Channel.AWGN;
-                stats.TransmittedPackets = Objs.Stat.NumTrPackets;
-                stats.RecoveredPackets   = Objs.Stat.NumTrPackets - Objs.Stat.NumErPackets;
-                stats.BitErrors          = Objs.Stat.NumErBits;
-                stats.ByteErrors         = Objs.Stat.NumErBytes;
-                stats.PacketErrors       = Objs.Stat.NumErPackets;
-                stats.PER                = stats.PacketErrors / max(stats.TransmittedPackets, 1);
-                stats.DemapperBitErrors  = sum(Frame.TxIntData ~= Frame.RxIntData);
-                stats.BBHeaderCRC        = Objs.Encoder.LastBBHeaderValid;
-                stats.BCHCheck           = Objs.Encoder.LastBCHValid;
-                stats.LDPCCheck          = Objs.Encoder.LastLDPCValid;
-                stats.PacketCRC          = Objs.Encoder.LastPacketCRCValid;
-                stats.PLHeaderMaxError   = Objs.Sig.LastHeaderError;
-                stats.PilotMaxError      = Objs.Sig.LastPilotError;
-
-                txPackets     = Frame.TxData;
-                rxPackets     = Frame.RxData;
-                txSignal      = Frame.TxSignal;
-                rxSignal      = Frame.RxSignal;
-                rxSymbols     = Frame.RxModSymbols;
-                constellation = Objs.Mapper.Constellation;
-
-                save(fullfile(outFolder, 'Результаты_задача1_STO_CFO.mat'), ...
-                    'Params', 'stats', 'txPackets', 'rxPackets', 'txSignal', ...
-                    'rxSignal', 'rxSymbols', 'constellation');
-
-                writeReport(fullfile(outFolder, 'Отчет_задача1.txt'), stats);
-
-                Draw.plotRxSymbols(rxSymbols, constellation);
-
-                 % Вызов новых графиков для STO и CFO
-                Draw.plotSTO(txSignal, rxSignal, stats.STO);
-                Draw.plotCFO(txSignal, rxSignal, stats.CFO, Params.Sig.SamplesPerSymbol);
-
-                fprintf('РЕЗУЛЬТАТ ЗАДАЧИ 1\n');
-                fprintf('  STO = %d отсчетов\n', stats.STO);
-                fprintf('  CFO = %.4f\n', stats.CFO);
-                fprintf('Передано пакетов MPEG-TS      : %d\n', stats.TransmittedPackets);
-                fprintf('Восстановлено пакетов MPEG-TS : %d\n', stats.RecoveredPackets);
-                fprintf('Ошибки бит / байт / пакетов   : %d / %d / %d\n', ...
-                    stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
-                fprintf('PER                           : %.6g\n', stats.PER);
-                fprintf('CRC BBHEADER / BCH / LDPC / TS: %s / %s / %s / %s\n', ...
-                    passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
-                    passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
-                fprintf('Проверка PLHEADER: %.6g | пилотов: %.6g\n', ...
-                    stats.PLHeaderMaxError, stats.PilotMaxError);
-                fprintf('\n');
-
+                    if k==4, Draw.plotRxSymbols(rxSymbols, constellation); 
+                    Draw.plotConstAfterCh(rxSignal, constellation, Params.Sig.SamplesPerSymbol, stats.STO, stats.CFO, 5000, Objs.Sig.RRC);
+                     % Вызов новых графиков для STO и CFO
+                    Draw.plotSTO(txSignal, rxSignal, stats.STO);
+                    Draw.plotCFO(txSignal, rxSignal, stats.CFO, Params.Sig.SamplesPerSymbol);
+                    end
+                    
+                    fprintf('РЕЗУЛЬТАТ ЗАДАЧИ 1\n');
+                    fprintf('  STO = %d отсчетов\n', stats.STO);
+                    fprintf('  CFO = %.4f\n', stats.CFO);
+                    fprintf('Передано пакетов MPEG-TS      : %d\n', stats.TransmittedPackets);
+                    fprintf('Восстановлено пакетов MPEG-TS : %d\n', stats.RecoveredPackets);
+                    fprintf('Ошибки бит / байт / пакетов   : %d / %d / %d\n', ...
+                        stats.BitErrors, stats.ByteErrors, stats.PacketErrors);
+                    fprintf('PER                           : %.6g\n', stats.PER);
+                    fprintf('CRC BBHEADER / BCH / LDPC / TS: %s / %s / %s / %s\n', ...
+                        passFail(stats.BBHeaderCRC), passFail(stats.BCHCheck), ...
+                        passFail(stats.LDPCCheck), passFail(stats.PacketCRC));
+                    fprintf('Проверка PLHEADER: %.6g | пилотов: %.6g\n', ...
+                        stats.PLHeaderMaxError, stats.PilotMaxError);
+                    fprintf('\n');
+    
+                    if ~isempty(Sync)
+                        tab_STO(end+1, 1)       = stats.STO;
+                        tab_STO_est(end+1, 1)   = Sync.STO;
+                        tab_CFO(end+1, 1)       = stats.CFO;
+                        tab_CFO_coarse(end+1, 1)= Sync.CFOCoarse;
+                        tab_CFO_est(end+1, 1)   = Sync.CFO;
+                        tab_Var(end+1, 1)       = Sync.Variance;
+                    end
+        end
             %% ЧАСТЬ 2: канал с шумом AWGN (STO/CFO/AWGN)
             case 'WithAWGN'
                 fprintf('--- ЧАСТЬ 2: канал AWGN (STO/CFO/AWGN) ---\n');
@@ -152,8 +191,17 @@ function Main
                 h2dB = 14.0;
                 [Frame.RxSignal, Frame.InstChannelParams] = Objs.Channel.Step(Frame.TxSignal, h2dB, Frame);
 
-                Frame.RxModSymbols = Objs.Sig.StepRx(Frame.RxSignal);
+                [Frame.RxModSymbols, Sync] = Objs.Sig.StepRx(Frame.RxSignal);
+                %%
+                % Используем оценку дисперсии по пилотам
+                if ~isempty(Sync)
+                    Frame.InstChannelParams.Variance = max(Sync.Variance, eps);
+                    fprintf('  [Sync] Оценка STO = %d, Оценка CFO = %.4f, Дисперсия = %.4g\n', ...
+                            Sync.STO, Sync.CFO, Sync.Variance);
+                end
+                
                 Frame.RxIntData    = Objs.Mapper.StepRx(Frame.RxModSymbols, Frame.InstChannelParams);
+                %%
                 Frame.RxEncData    = Objs.Interleaver.StepRx(Frame.RxIntData);
                 Frame.RxData       = Objs.Encoder.StepRx(Frame.RxEncData);
 
@@ -219,7 +267,7 @@ function Main
                     ruler = S.ruler;
                     fprintf('Загружено точек: %d\n', numel(ruler.h2dBs));
                 end
-
+                
                 Draw.plotPERvsEbN0(ruler);
 
             %% Неизвестная задача
@@ -228,7 +276,13 @@ function Main
 
         end
     end
-
+    % Строим и выводим итоговую таблицу оценок
+    if ~isempty(tab_STO)
+        disp('--- ТАБЛИЦА ОЦЕНОК СИНХРОНИЗАЦИИ ---');
+        T = table(tab_STO, tab_STO_est, tab_CFO, tab_CFO_coarse, tab_CFO_est, tab_Var, ...
+            'VariableNames', {'STO', 'STOEstimate', 'CFO', 'CFOCoarse', 'CFOEstimate', 'NoiseVariance'});
+        disp(T);
+    end
     fprintf('\nГотово. Результаты в папке %s\n', outFolder);
 end
 

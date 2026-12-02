@@ -78,5 +78,21 @@ classdef Draw
             ylabel('Разность фаз (рад)');
             title(sprintf('Вращение фазы из-за CFO = %.4f', CFO), 'FontSize', 12);
         end
+        function plotConstAfterCh(rxSignal, constellation, Sps, STO, CFO, maxPoints, rrcFilter)
+            matched = conv(rxSignal, rrcFilter);
+            filterDelay = (numel(rrcFilter) - 1) / 2;
+            startIdx = 2 * filterDelay + STO + 5 * Sps;
+            rxSamples = matched(startIdx : Sps : startIdx + maxPoints * Sps - 1);
+            
+            figure('Name', 'Созвездие после канала (STO + CFO)', 'Color', 'w');
+            plot(real(rxSamples), imag(rxSamples), '.', 'Color', [0.5 0.5 0.5]);
+            hold on;
+            plot(real(constellation), imag(constellation), 'ro', 'LineWidth', 1.5, 'MarkerSize', 6);
+            axis equal; grid on;
+            xlabel('I'); ylabel('Q');
+            title(sprintf('Символы на выходе канала (CFO=%.3f, STO=%d)', CFO, STO));
+            legend('Rx (после фильтра, без синхр.)', 'Идеал', 'Location', 'best');
+            hold off;
+        end
     end
 end

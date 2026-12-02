@@ -47,7 +47,7 @@ classdef ClassChannel < handle
             Const = Objs.Mapper.Constellation;
             obj.Ps = mean(abs(Const).^2);
             obj.Pb = obj.Ps / Objs.Mapper.log2M;
-            obj.SamplesPerSymbol = Objs.Sig.SamplesPerSymbol;
+            obj.SamplesPerSymbol = Objs.Sig.Sps;
 
             if isfield(Params, 'Encoder') && isfield(Params.Encoder, 'CodeRate')
                 r = Params.Encoder.CodeRate;
